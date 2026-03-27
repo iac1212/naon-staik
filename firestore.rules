@@ -1,0 +1,155 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: userId (UID)
+    // Fields:
+    //   - uid: string (required)
+    //   - username: string (required)
+    //   - role: string (required, enum: ['admin', 'user'])
+    //   - createdAt: string (required)
+    //   - guildId: string (optional)
+    //   - guildJoinedAt: timestamp (optional)
+    //
+    // Collection: guilds
+    // Document ID: guildId
+    // Fields:
+    //   - id: string (required)
+    //   - name: string (required)
+    //   - description: string (required)
+    //   - leaderId: string (required)
+    //   - leaderName: string (required)
+    //   - members: list (required)
+    //   - perkSlots: list (required)
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: guildMessages/{guildId}/messages
+    // Document ID: auto-generated
+    // Fields:
+    //   - senderId: string (required)
+    //   - senderName: string (required)
+    //   - text: string (required)
+    //   - timestamp: timestamp (required)
+    //
+    // Collection: guildRaids
+    // Document ID: guildId
+    // Fields:
+    //   - bossHp: number (required)
+    //   - maxBossHp: number (required)
+    //   - players: map (required)
+    //   - status: string (required, enum: ['active', 'inactive'])
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email == "iangood090@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isGuildMember(guildId) {
+      return isAuthenticated() && 
+        request.auth.uid in get(/databases/$(database)/documents/guilds/$(guildId)).data.members;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'username', 'role', 'createdAt']) &&
+             data.uid is string &&
+             data.username is string && data.username.size() > 0 && data.username.size() < 50 &&
+             data.role in ['admin', 'user'] &&
+             data.createdAt is string &&
+             (!('guildId' in data) || data.guildId is string) &&
+             (!('guildJoinedAt' in data) || data.guildJoinedAt is timestamp);
+    }
+
+    function isValidGuild(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'leaderId', 'leaderName', 'members', 'perkSlots', 'createdAt']) &&
+             data.id is string &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 50 &&
+             data.description is string &&
+             data.leaderId is string &&
+             data.leaderName is string &&
+             data.members is list &&
+             data.perkSlots is list &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['text', 'senderUid', 'senderName', 'timestamp']) &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 500 &&
+             data.senderUid == request.auth.uid &&
+             data.senderName is string &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidGuildMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'timestamp']) &&
+             data.senderId == request.auth.uid &&
+             data.senderName is string &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 1000 &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidGuildRaid(data) {
+      return data.keys().hasAll(['bossHp', 'maxBossHp', 'players', 'status']) &&
+             data.bossHp is number &&
+             data.maxBossHp is number &&
+             data.players is map &&
+             data.status in ['active', 'inactive'];
+    }
+
+    // Rules
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      (request.resource.data.role == 'user' || isAdmin());
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) &&
+                      (request.resource.data.role == resource.data.role || isAdmin()) &&
+                      request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isAdmin();
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidMessage(request.resource.data);
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.senderUid == request.auth.uid);
+    }
+
+    match /gameData/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if isOwner(userId) || isAdmin();
+    }
+
+    match /guilds/{guildId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidGuild(request.resource.data) && request.resource.data.leaderId == request.auth.uid;
+      allow update: if isAuthenticated() && isValidGuild(request.resource.data) &&
+                      request.resource.data.leaderId == resource.data.leaderId &&
+                      request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.leaderId == request.auth.uid);
+    }
+
+    match /guildMessages/{guildId}/messages/{messageId} {
+      allow read: if isGuildMember(guildId);
+      allow create: if isGuildMember(guildId) && isValidGuildMessage(request.resource.data);
+    }
+
+    match /guildRaids/{guildId} {
+      allow read: if isGuildMember(guildId);
+      allow write: if isGuildMember(guildId) && isValidGuildRaid(request.resource.data);
+    }
+  }
+}
